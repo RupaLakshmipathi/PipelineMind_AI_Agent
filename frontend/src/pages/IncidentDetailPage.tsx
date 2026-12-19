@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Brain,
   CheckCircle2,
+  Circle,
   Database,
   MessageSquarePlus,
   Play,
@@ -12,13 +13,16 @@ import {
   Wrench,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { LogViewer } from '../components/LogViewer';
 import { StatusBadge } from '../components/StatusBadge';
+import { useToast } from '../components/ToastProvider';
 import type { IncidentDetail, MemoryMode, Scenario } from '../types';
 
 interface Props {
   incidentId: string;
   memoryMode: MemoryMode;
   onBack: () => void;
+  onOpenIncident: (incidentId: string) => void;
   onCompareMemory: (incidentId: string) => void;
 }
 
@@ -26,13 +30,16 @@ export const IncidentDetailPage: React.FC<Props> = ({
   incidentId,
   memoryMode,
   onBack,
+  onOpenIncident,
   onCompareMemory,
 }) => {
+  const { pushToast } = useToast();
   const [incident, setIncident] = useState<IncidentDetail | null>(null);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'warn'; text: string } | null>(null);
+  const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
 
   // Attempt form
   const [attAction, setAttAction] = useState('');
@@ -57,25 +64,27 @@ export const IncidentDetailPage: React.FC<Props> = ({
   const [humanApproved, setHumanApproved] = useState(false);
   const [simResultLog, setSimResultLog] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
       const [inc, scRes] = await Promise.all([api.getIncident(incidentId), api.listScenarios()]);
       setIncident(inc);
       setScenarios(scRes.scenarios);
-      if (inc.root_cause && !rootCause) {
-        setRootCause(inc.root_cause);
+      if (inc.root_cause) {
+        setRootCause((prev) => prev || inc.root_cause || '');
       }
     } catch (err) {
       setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load incident.' });
     } finally {
       setLoading(false);
     }
-  };
+  }, [incidentId]);
 
   useEffect(() => {
+    setCheckedSteps({});
+    setSimResultLog(null);
     load();
-  }, [incidentId]);
+  }, [load]);
 
   const handleAnalyse = async (mode: MemoryMode) => {
     setBusy('analyse');
@@ -83,15 +92,23 @@ export const IncidentDetailPage: React.FC<Props> = ({
     try {
       const rec = await api.analyseIncident(incidentId, mode);
       if (rec.memory_error) {
-        setBanner({ type: 'warn', text: `Analysis completed, but Hindsight recall failed: ${rec.memory_error}` });
+        const msg = `Analysis completed, but Hindsight recall failed: ${rec.memory_error}`;
+        setBanner({ type: 'warn', text: msg });
+        pushToast('warn', msg);
       } else if (rec.memory_retrieved) {
-        setBanner({ type: 'success', text: `Analysis completed with Hindsight memory (${rec.evidence_references.join(', ')}).` });
+        const msg = `Analysis completed with Hindsight memory (${rec.evidence_references.join(', ')}).`;
+        setBanner({ type: 'success', text: msg });
+        pushToast('success', msg);
       } else {
-        setBanner({ type: 'success', text: `Analysis completed in Memory ${mode} mode.` });
+        const msg = `Analysis completed in Memory ${mode} mode.`;
+        setBanner({ type: 'success', text: msg });
+        pushToast('info', msg);
       }
       await load();
     } catch (err) {
-      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Analysis failed.' });
+      const msg = err instanceof Error ? err.message : 'Analysis failed.';
+      setBanner({ type: 'error', text: msg });
+      pushToast('error', msg);
     } finally {
       setBusy(null);
     }
@@ -112,15 +129,16 @@ export const IncidentDetailPage: React.FC<Props> = ({
       setAttAction('');
       setAttReason('');
       setAttNotes('');
-      setBanner({
-        type: res.retained_in_hindsight ? 'success' : 'warn',
-        text: res.retained_in_hindsight
-          ? `Attempt ${res.attempt_id} (${res.result}) saved and retained in Hindsight.`
-          : `Attempt ${res.attempt_id} saved to DB, but Hindsight retention failed (check Settings / Memory Insights).`,
-      });
+      const msg = res.retained_in_hindsight
+        ? `Attempt ${res.attempt_id} (${res.result}) saved and retained in Hindsight.`
+        : `Attempt ${res.attempt_id} saved to DB, but Hindsight retention failed (check Settings / Memory Insights).`;
+      setBanner({ type: res.retained_in_hindsight ? 'success' : 'warn', text: msg });
+      pushToast(res.retained_in_hindsight ? 'success' : 'warn', msg);
       await load();
     } catch (err) {
-      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Failed to record attempt.' });
+      const msg = err instanceof Error ? err.message : 'Failed to record attempt.';
+      setBanner({ type: 'error', text: msg });
+      pushToast('error', msg);
     } finally {
       setBusy(null);
     }
@@ -141,15 +159,16 @@ export const IncidentDetailPage: React.FC<Props> = ({
       });
       setFixDesc('');
       setResNotes('');
-      setBanner({
-        type: res.retained_in_hindsight ? 'success' : 'warn',
-        text: res.retained_in_hindsight
-          ? `Resolution ${res.resolution_id} recorded and retained in Hindsight.`
-          : `Resolution saved to DB, but Hindsight retention failed.`,
-      });
+      const msg = res.retained_in_hindsight
+        ? `Resolution ${res.resolution_id} recorded and retained in Hindsight.`
+        : 'Resolution saved to DB, but Hindsight retention failed.';
+      setBanner({ type: res.retained_in_hindsight ? 'success' : 'warn', text: msg });
+      pushToast(res.retained_in_hindsight ? 'success' : 'warn', msg);
       await load();
     } catch (err) {
-      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Failed to record resolution.' });
+      const msg = err instanceof Error ? err.message : 'Failed to record resolution.';
+      setBanner({ type: 'error', text: msg });
+      pushToast('error', msg);
     } finally {
       setBusy(null);
     }
@@ -169,15 +188,16 @@ export const IncidentDetailPage: React.FC<Props> = ({
       });
       setFbCorrection('');
       setFbNotes('');
-      setBanner({
-        type: fb.retained_in_hindsight ? 'success' : 'warn',
-        text: fb.retained_in_hindsight
-          ? `Feedback ${fb.feedback_id} recorded and retained in Hindsight.`
-          : `Feedback ${fb.feedback_id} saved to DB; Hindsight retention failed.`,
-      });
+      const msg = fb.retained_in_hindsight
+        ? `Feedback ${fb.feedback_id} recorded and retained in Hindsight.`
+        : `Feedback ${fb.feedback_id} saved to DB; Hindsight retention failed.`;
+      setBanner({ type: fb.retained_in_hindsight ? 'success' : 'warn', text: msg });
+      pushToast(fb.retained_in_hindsight ? 'success' : 'warn', msg);
       await load();
     } catch (err) {
-      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Feedback failed.' });
+      const msg = err instanceof Error ? err.message : 'Feedback failed.';
+      setBanner({ type: 'error', text: msg });
+      pushToast('error', msg);
     } finally {
       setBusy(null);
     }
@@ -188,10 +208,14 @@ export const IncidentDetailPage: React.FC<Props> = ({
     setBanner(null);
     try {
       const res = await api.retainIncident(incidentId);
-      setBanner({ type: 'success', text: `Full incident experience retained in Hindsight (doc: ${res.document_id}).` });
+      const msg = `Full incident experience retained in Hindsight (doc: ${res.document_id}).`;
+      setBanner({ type: 'success', text: msg });
+      pushToast('success', msg);
       await load();
     } catch (err) {
-      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Hindsight retention failed.' });
+      const msg = err instanceof Error ? err.message : 'Hindsight retention failed.';
+      setBanner({ type: 'error', text: msg });
+      pushToast('error', msg);
     } finally {
       setBusy(null);
     }
@@ -207,7 +231,6 @@ export const IncidentDetailPage: React.FC<Props> = ({
         { scenario_id: scenarioId, incident_id: incidentId },
       );
       setSimResultLog(res.log_output);
-      // Automatically log the simulated attempt so the engineer doesn't lose the trace
       await api.recordAttempt(incidentId, {
         action: label,
         reason: 'Executed in controlled ETL simulator with human approval',
@@ -215,30 +238,57 @@ export const IncidentDetailPage: React.FC<Props> = ({
         notes: res.error_message || 'Simulated pipeline completed cleanly.',
         retain_to_memory: true,
       });
-      setBanner({
-        type: res.status === 'SUCCESS' ? 'success' : 'warn',
-        text: `Simulator action '${actionId}' finished with ${res.status} and recorded attempt.`,
-      });
+      const msg = `Simulator action '${actionId}' finished with ${res.status} and recorded attempt.`;
+      setBanner({ type: res.status === 'SUCCESS' ? 'success' : 'warn', text: msg });
+      pushToast(res.status === 'SUCCESS' ? 'success' : 'warn', msg);
       await load();
     } catch (err) {
-      setBanner({ type: 'error', text: err instanceof Error ? err.message : 'Simulator action failed.' });
+      const msg = err instanceof Error ? err.message : 'Simulator action failed.';
+      setBanner({ type: 'error', text: msg });
+      pushToast('error', msg);
     } finally {
       setBusy(null);
     }
   };
 
-  if (loading || !incident) {
-    return <div className="card">Loading incident workspace...</div>;
+  if (loading && !incident) {
+    return (
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div>Loading incident workspace...</div>
+        <div className="skeleton" style={{ width: '55%' }} />
+        <div className="skeleton" style={{ width: '80%' }} />
+      </div>
+    );
+  }
+
+  if (!incident) {
+    return (
+      <div className="alert alert-error">
+        <AlertTriangle size={18} />
+        <div>Incident could not be loaded. <button type="button" className="btn btn-sm" onClick={onBack}>Back</button></div>
+      </div>
+    );
   }
 
   const latestRec = incident.recommendations[0] || null;
   const matchedScenario = incident.scenario_id ? scenarios.find((s) => s.scenario_id === incident.scenario_id) : undefined;
+  const parsedEntries = Object.entries(incident.parsed_metadata || {}).filter(
+    ([k, v]) => v !== null && v !== '' && k !== 'key_log_lines' && (!Array.isArray(v) || v.length > 0),
+  );
+
+  const workflowSteps = [
+    { label: 'Classified', done: incident.failure_category !== 'UNKNOWN' || incident.recommendations.length > 0 },
+    { label: 'AI Analysed', done: incident.recommendations.length > 0 },
+    { label: 'Attempt Recorded', done: incident.attempts.length > 0 },
+    { label: 'Verified Resolved', done: incident.status === 'RESOLVED' },
+    { label: 'Retained in Hindsight', done: incident.memory_retained },
+  ];
 
   return (
     <>
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <div className="row">
-          <button className="btn btn-sm" onClick={onBack}><ArrowLeft size={14} /> Back</button>
+          <button type="button" className="btn btn-sm" onClick={onBack}><ArrowLeft size={14} /> Back</button>
           <span className="mono" style={{ fontWeight: 700, fontSize: '1.05rem' }}>{incident.incident_id}</span>
           <StatusBadge value={incident.status} />
           <StatusBadge value={incident.failure_category} />
@@ -246,21 +296,31 @@ export const IncidentDetailPage: React.FC<Props> = ({
           {incident.memory_retained && <StatusBadge value="RETAINED" />}
         </div>
         <div className="row">
-          <button className="btn btn-sm" onClick={() => onCompareMemory(incident.incident_id)}>
+          <button type="button" className="btn btn-sm" onClick={() => onCompareMemory(incident.incident_id)}>
             Compare Memory OFF vs ON
           </button>
-          <button className="btn btn-sm" disabled={busy !== null} onClick={() => handleAnalyse('OFF')}>
+          <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => handleAnalyse('OFF')}>
             Analyse (Memory OFF)
           </button>
-          <button className="btn btn-primary btn-sm" disabled={busy !== null} onClick={() => handleAnalyse(memoryMode)}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy !== null} onClick={() => handleAnalyse(memoryMode)}>
             <Sparkles size={13} />
             {busy === 'analyse' ? 'Analysing...' : `Analyse (Memory ${memoryMode})`}
           </button>
-          <button className="btn btn-success btn-sm" disabled={busy !== null} onClick={handleRetainFull}>
+          <button type="button" className="btn btn-success btn-sm" disabled={busy !== null} onClick={handleRetainFull}>
             <Database size={13} />
             {busy === 'retain' ? 'Retaining...' : 'Retain to Hindsight'}
           </button>
         </div>
+      </div>
+
+      {/* Interactive Incident Lifecycle Progress Bar */}
+      <div className="stepper">
+        {workflowSteps.map((s) => (
+          <div key={s.label} className={`step-pill ${s.done ? 'done' : ''}`}>
+            {s.done ? <CheckCircle2 size={15} color="#10b981" /> : <Circle size={15} />}
+            <span>{s.label}</span>
+          </div>
+        ))}
       </div>
 
       {banner && (
@@ -270,7 +330,7 @@ export const IncidentDetailPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Incident Overview & Logs */}
+      {/* Incident Overview & Interactive Logs */}
       <div className="grid-2">
         <div className="card">
           <div className="card-header">
@@ -290,6 +350,19 @@ export const IncidentDetailPage: React.FC<Props> = ({
             {incident.root_cause && (
               <div><strong>Recorded Root Cause:</strong> <span style={{ color: '#6ee7b7' }}>{incident.root_cause}</span></div>
             )}
+
+            {parsedEntries.length > 0 && (
+              <div style={{ marginTop: 4 }}>
+                <div className="form-label" style={{ marginBottom: 6 }}>Extracted Log Signals</div>
+                <div className="row">
+                  {parsedEntries.map(([k, v]) => (
+                    <span key={k} className="badge badge-muted mono">
+                      {k}: {Array.isArray(v) ? v.join(', ') : String(v)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -298,7 +371,7 @@ export const IncidentDetailPage: React.FC<Props> = ({
             <h2 className="card-title">Execution Logs {incident.log_filename ? `(${incident.log_filename})` : ''}</h2>
             <span className="badge badge-muted">Untrusted Input (Sanitized)</span>
           </div>
-          <div className="log-box">{incident.log_content || incident.error_message}</div>
+          <LogViewer content={incident.log_content || incident.error_message} title="incident logs" maxHeight={260} />
         </div>
       </div>
 
@@ -326,7 +399,18 @@ export const IncidentDetailPage: React.FC<Props> = ({
                 <CheckCircle2 size={18} />
                 <div>
                   <strong>Hindsight Memory Retrieved & Applied:</strong> Referenced historical incident(s):{' '}
-                  <span className="mono">{latestRec.evidence_references.join(', ')}</span>
+                  <span className="row" style={{ display: 'inline-flex', marginLeft: 4 }}>
+                    {latestRec.evidence_references.map((refId) => (
+                      <button
+                        key={refId}
+                        type="button"
+                        className="chip-btn active mono"
+                        onClick={() => refId.startsWith('INC-') && onOpenIncident(refId)}
+                      >
+                        {refId}
+                      </button>
+                    ))}
+                  </span>
                 </div>
               </div>
             ) : latestRec.memory_error ? (
@@ -378,15 +462,35 @@ export const IncidentDetailPage: React.FC<Props> = ({
             <div className="grid-2">
               <div>
                 <div className="form-label" style={{ marginBottom: 6 }}>Supporting Log Evidence (Current Incident)</div>
-                <div className="log-box" style={{ maxHeight: 140 }}>
-                  {latestRec.supporting_log_evidence.join('\n') || 'None extracted'}
-                </div>
+                <LogViewer content={latestRec.supporting_log_evidence.join('\n') || 'None extracted'} title="supporting log evidence" maxHeight={150} />
               </div>
               <div>
-                <div className="form-label" style={{ marginBottom: 6 }}>Verification Steps</div>
-                <ul style={{ margin: 0, paddingLeft: 18, fontSize: '0.84rem' }}>
-                  {latestRec.verification_steps.map((s, i) => <li key={i}>{s}</li>)}
-                </ul>
+                <div className="form-label" style={{ marginBottom: 6 }}>Interactive Verification Checklist</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {latestRec.verification_steps.map((s, i) => (
+                    <label
+                      key={i}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        background: checkedSteps[i] ? 'rgba(16,185,129,0.1)' : 'var(--surface-2)',
+                        border: '1px solid var(--border)',
+                        fontSize: '0.83rem',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(checkedSteps[i])}
+                        onChange={(e) => setCheckedSteps((prev) => ({ ...prev, [i]: e.target.checked }))}
+                      />
+                      <span style={{ textDecoration: checkedSteps[i] ? 'line-through' : 'none' }}>{s}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -428,12 +532,22 @@ export const IncidentDetailPage: React.FC<Props> = ({
 
             {latestRec.historical_incidents.length > 0 && (
               <div>
-                <div className="form-label" style={{ marginBottom: 6 }}>Retrieved Hindsight Memories</div>
+                <div className="form-label" style={{ marginBottom: 6 }}>Retrieved Hindsight Memories (Click ID to Inspect)</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {latestRec.historical_incidents.map((hm, i) => (
                     <div key={i} style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.82rem' }}>
                       <div className="row" style={{ justifyContent: 'space-between' }}>
-                        <span><strong>{hm.incident_id}</strong> — {hm.pipeline_name} (<StatusBadge value={hm.failure_category} />)</span>
+                        <span className="row">
+                          <button
+                            type="button"
+                            className="btn btn-sm mono"
+                            onClick={() => hm.incident_id.startsWith('INC-') && onOpenIncident(hm.incident_id)}
+                          >
+                            {hm.incident_id}
+                          </button>
+                          <strong>{hm.pipeline_name}</strong>
+                          <StatusBadge value={hm.failure_category} />
+                        </span>
                         {hm.relevance_score != null && <span className="mono muted">score: {hm.relevance_score}</span>}
                       </div>
                       <div className="muted" style={{ marginTop: 4 }}>{hm.excerpt}</div>
@@ -446,7 +560,7 @@ export const IncidentDetailPage: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Simulated Actions Runner (only for simulated scenarios) */}
+      {/* Simulated Actions Runner */}
       {matchedScenario && (
         <div className="card">
           <div className="card-header">
@@ -461,15 +575,20 @@ export const IncidentDetailPage: React.FC<Props> = ({
             {matchedScenario.available_actions.map((act) => (
               <button
                 key={act.action_id}
+                type="button"
                 className="btn"
                 disabled={!humanApproved || busy !== null}
                 onClick={() => handleSimAction(matchedScenario.pipeline_id, matchedScenario.scenario_id, act.action_id, act.label)}
               >
-                <Play size={13} /> {act.label}
+                <Play size={13} /> {busy === `sim-${act.action_id}` ? 'Running...' : act.label}
               </button>
             ))}
           </div>
-          {simResultLog && <div className="log-box" style={{ marginTop: 12 }}>{simResultLog}</div>}
+          {simResultLog && (
+            <div style={{ marginTop: 12 }}>
+              <LogViewer content={simResultLog} title="simulator execution output" maxHeight={180} />
+            </div>
+          )}
         </div>
       )}
 
@@ -502,7 +621,7 @@ export const IncidentDetailPage: React.FC<Props> = ({
               <input className="input" required placeholder="e.g., Restart pipeline / Update column mapping" value={attAction} onChange={(e) => setAttAction(e.target.value)} />
             </div>
             <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
-              <select className="select" value={attResult} onChange={(e) => setAttResult(e.target.value as typeof attResult)}>
+              <select aria-label="Attempt result" className="select" value={attResult} onChange={(e) => setAttResult(e.target.value as typeof attResult)}>
                 <option value="FAILED">FAILED</option>
                 <option value="SUCCESS">SUCCESS</option>
                 <option value="PARTIAL">PARTIAL</option>
@@ -546,12 +665,12 @@ export const IncidentDetailPage: React.FC<Props> = ({
               <input className="input" required placeholder="e.g., Updated source-to-target column mapping" value={fixDesc} onChange={(e) => setFixDesc(e.target.value)} />
             </div>
             <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
-              <select className="select" value={verifStatus} onChange={(e) => setVerifStatus(e.target.value as typeof verifStatus)}>
+              <select aria-label="Verification status" className="select" value={verifStatus} onChange={(e) => setVerifStatus(e.target.value as typeof verifStatus)}>
                 <option value="ENGINEER_VERIFIED">ENGINEER_VERIFIED</option>
                 <option value="TEST_VERIFIED">TEST_VERIFIED</option>
                 <option value="UNVERIFIED">UNVERIFIED</option>
               </select>
-              <select className="select" value={resOutcome} onChange={(e) => setResOutcome(e.target.value as typeof resOutcome)}>
+              <select aria-label="Resolution outcome" className="select" value={resOutcome} onChange={(e) => setResOutcome(e.target.value as typeof resOutcome)}>
                 <option value="SUCCESS">SUCCESS</option>
                 <option value="PARTIAL">PARTIAL</option>
                 <option value="FAILED">FAILED</option>
@@ -571,10 +690,28 @@ export const IncidentDetailPage: React.FC<Props> = ({
           </div>
           <form onSubmit={(e) => handleSubmitFeedback(latestRec.recommendation_id, e)} className="grid-2">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="row">
+                {(['ACCEPT', 'REJECT', 'CORRECTION', 'NEEDS_MORE_EVIDENCE'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={`chip-btn ${fbType === t ? 'active' : ''}`}
+                    aria-pressed={fbType === t}
+                    onClick={() => {
+                      setFbType(t);
+                      if (t === 'ACCEPT') setFbOutcome('SUCCESS');
+                      if (t === 'REJECT') setFbOutcome('FAILED');
+                      if (t === 'CORRECTION') setFbOutcome('PENDING_VERIFICATION');
+                    }}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
               <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
                 <div className="form-group">
                   <label className="form-label">Feedback Type</label>
-                  <select className="select" value={fbType} onChange={(e) => setFbType(e.target.value as typeof fbType)}>
+                  <select aria-label="Feedback type" className="select" value={fbType} onChange={(e) => setFbType(e.target.value as typeof fbType)}>
                     <option value="ACCEPT">ACCEPT (Worked)</option>
                     <option value="REJECT">REJECT (Failed)</option>
                     <option value="CORRECTION">CORRECTION (Partial / Changed)</option>
@@ -583,7 +720,7 @@ export const IncidentDetailPage: React.FC<Props> = ({
                 </div>
                 <div className="form-group">
                   <label className="form-label">Outcome</label>
-                  <select className="select" value={fbOutcome} onChange={(e) => setFbOutcome(e.target.value as typeof fbOutcome)}>
+                  <select aria-label="Feedback outcome" className="select" value={fbOutcome} onChange={(e) => setFbOutcome(e.target.value as typeof fbOutcome)}>
                     <option value="SUCCESS">SUCCESS</option>
                     <option value="FAILED">FAILED</option>
                     <option value="PARTIAL">PARTIAL</option>

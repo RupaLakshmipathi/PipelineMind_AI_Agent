@@ -1,18 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Brain, RefreshCw, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Brain, RefreshCw, Search, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
 import { StatusBadge } from '../components/StatusBadge';
+import { useToast } from '../components/ToastProvider';
 
-export const MemoryInsightsPage: React.FC = () => {
+interface Props {
+  onOpenIncident?: (incidentId: string) => void;
+}
+
+const SAMPLE_REFLECT_QUERIES = [
+  'What troubleshooting actions failed for schema mismatch incidents and what fixes succeeded?',
+  'When did a previously working column mapping fix fail due to changed upstream conditions?',
+  'Summarize verified resolutions across API rate limit and missing data incidents.',
+];
+
+export const MemoryInsightsPage: React.FC<Props> = ({ onOpenIncident }) => {
+  const { pushToast } = useToast();
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getMemoryInsights>> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [reflectQuery, setReflectQuery] = useState('What troubleshooting actions failed for schema mismatch incidents and what fixes succeeded?');
+  const [reflectQuery, setReflectQuery] = useState(SAMPLE_REFLECT_QUERIES[0]);
   const [reflectResult, setReflectResult] = useState<string | null>(null);
   const [reflectError, setReflectError] = useState<string | null>(null);
   const [reflecting, setReflecting] = useState(false);
+  const [retentionFilter, setRetentionFilter] = useState<'ALL' | 'RETAINED' | 'FAILED'>('ALL');
+  const [memorySearch, setMemorySearch] = useState('');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -23,11 +37,11 @@ export const MemoryInsightsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const handleReflect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,14 +51,17 @@ export const MemoryInsightsPage: React.FC = () => {
     try {
       const res = await api.reflectMemory(reflectQuery);
       setReflectResult(res.text);
+      pushToast('success', 'Hindsight reflect() synthesis completed.');
     } catch (err) {
-      setReflectError(err instanceof Error ? err.message : 'Hindsight reflect failed.');
+      const msg = err instanceof Error ? err.message : 'Hindsight reflect failed.';
+      setReflectError(msg);
+      pushToast('error', msg);
     } finally {
       setReflecting(false);
     }
   };
 
-  if (loading) return <div className="card">Loading Hindsight memory insights...</div>;
+  if (loading && !data) return <div className="card">Loading Hindsight memory insights...</div>;
   if (error || !data) {
     return (
       <div className="alert alert-error">
@@ -54,12 +71,22 @@ export const MemoryInsightsPage: React.FC = () => {
     );
   }
 
+  const filteredLogs = data.retention_logs.filter(
+    (l) => retentionFilter === 'ALL' || l.status === retentionFilter,
+  );
+  const filteredUnits = data.hindsight_memories.items.filter(
+    (m) =>
+      !memorySearch.trim() ||
+      m.text.toLowerCase().includes(memorySearch.toLowerCase()) ||
+      (m.document_id || '').toLowerCase().includes(memorySearch.toLowerCase()),
+  );
+
   return (
     <>
       <div className="card">
         <div className="card-header">
           <h2 className="card-title"><Brain size={18} /> Hindsight Persistent Memory Status</h2>
-          <button className="btn btn-sm" onClick={load}><RefreshCw size={13} /> Refresh</button>
+          <button type="button" className="btn btn-sm" onClick={load}><RefreshCw size={13} /> Refresh</button>
         </div>
 
         {data.hindsight_health.available ? (
@@ -81,15 +108,32 @@ export const MemoryInsightsPage: React.FC = () => {
           </div>
         )}
 
-        <form onSubmit={handleReflect} style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ marginTop: 14 }}>
+          <div className="form-label" style={{ marginBottom: 6 }}>Sample Reflection Queries</div>
+          <div className="row" style={{ marginBottom: 10 }}>
+            {SAMPLE_REFLECT_QUERIES.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className={`chip-btn ${reflectQuery === q ? 'active' : ''}`}
+                onClick={() => setReflectQuery(q)}
+              >
+                {q.slice(0, 56)}...
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <form onSubmit={handleReflect} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <input
+            aria-label="Hindsight reflect query"
             className="input"
             style={{ flex: 1, minWidth: 260 }}
             value={reflectQuery}
             onChange={(e) => setReflectQuery(e.target.value)}
             placeholder="Ask Hindsight reflect() to synthesize lessons across past incidents..."
           />
-          <button className="btn btn-primary" disabled={reflecting || !data.hindsight_health.available}>
+          <button type="submit" className="btn btn-primary" disabled={reflecting || !data.hindsight_health.available}>
             <Sparkles size={14} /> {reflecting ? 'Reflecting...' : 'Run Hindsight Reflect'}
           </button>
         </form>
@@ -107,7 +151,11 @@ export const MemoryInsightsPage: React.FC = () => {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {data.failed_attempts.map((a) => (
-                <div key={a.attempt_id} style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.83rem' }}>
+                <div
+                  key={a.attempt_id}
+                  style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.83rem', cursor: onOpenIncident ? 'pointer' : 'default' }}
+                  onClick={() => onOpenIncident?.(a.incident_id)}
+                >
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <strong>{a.action}</strong>
                     <div className="row">
@@ -131,7 +179,11 @@ export const MemoryInsightsPage: React.FC = () => {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {data.successful_fixes.map((r) => (
-                <div key={r.resolution_id} style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.83rem' }}>
+                <div
+                  key={r.resolution_id}
+                  style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.83rem', cursor: onOpenIncident ? 'pointer' : 'default' }}
+                  onClick={() => onOpenIncident?.(r.incident_id)}
+                >
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <strong>{r.fix_description}</strong>
                     <StatusBadge value={r.verification_status} />
@@ -157,7 +209,9 @@ export const MemoryInsightsPage: React.FC = () => {
                 <div key={f.feedback_id} style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.83rem' }}>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <span><StatusBadge value={f.feedback_type} /> <StatusBadge value={f.outcome} /></span>
-                    <span className="mono muted">{f.incident_id}</span>
+                    <button type="button" className="btn btn-sm mono" onClick={() => onOpenIncident?.(f.incident_id)}>
+                      {f.incident_id}
+                    </button>
                   </div>
                   <div className="muted" style={{ marginTop: 4 }}>Original: {f.original_recommendation}</div>
                   {f.correction && <div style={{ marginTop: 4 }}>Correction: {f.correction}</div>}
@@ -169,13 +223,26 @@ export const MemoryInsightsPage: React.FC = () => {
 
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">Hindsight Retention Audit Log ({data.retention_logs.length})</h3>
+            <h3 className="card-title">Hindsight Retention Audit Log ({filteredLogs.length})</h3>
+            <div className="row">
+              {(['ALL', 'RETAINED', 'FAILED'] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  className={`chip-btn ${retentionFilter === status ? 'active' : ''}`}
+                  aria-pressed={retentionFilter === status}
+                  onClick={() => setRetentionFilter(status)}
+                >
+                  {status}
+                </button>
+              ))}
+            </div>
           </div>
-          {data.retention_logs.length === 0 ? (
-            <div className="muted" style={{ fontSize: '0.84rem' }}>No retention calls attempted yet.</div>
+          {filteredLogs.length === 0 ? (
+            <div className="muted" style={{ fontSize: '0.84rem' }}>No retention calls match this filter.</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {data.retention_logs.map((l) => (
+              {filteredLogs.map((l) => (
                 <div key={l.retention_id} style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.82rem' }}>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <span className="mono">{l.document_id}</span>
@@ -193,11 +260,23 @@ export const MemoryInsightsPage: React.FC = () => {
       {data.hindsight_memories.items.length > 0 && (
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">Live Hindsight Memory Units ({data.hindsight_memories.items.length})</h3>
+            <h3 className="card-title">Live Hindsight Memory Units ({filteredUnits.length})</h3>
+            <div style={{ position: 'relative', minWidth: 220 }}>
+              <Search size={13} style={{ position: 'absolute', left: 9, top: 10, color: 'var(--text-muted)' }} />
+              <input
+                type="search"
+                aria-label="Filter memory units"
+                className="input"
+                style={{ paddingLeft: 28, paddingTop: 5, paddingBottom: 5, fontSize: '0.8rem' }}
+                placeholder="Filter memory text..."
+                value={memorySearch}
+                onChange={(e) => setMemorySearch(e.target.value)}
+              />
+            </div>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {data.hindsight_memories.items.map((m) => (
-              <div key={m.id} className="log-box" style={{ maxHeight: 140 }}>
+            {filteredUnits.map((m) => (
+              <div key={m.id} className="log-box mono" style={{ maxHeight: 140 }}>
                 [{m.type}] doc={m.document_id || 'n/a'} | {m.text}
               </div>
             ))}

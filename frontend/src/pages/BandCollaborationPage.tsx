@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, MessageSquare, Send } from 'lucide-react';
 import { api } from '../api/client';
 import { StatusBadge } from '../components/StatusBadge';
+import { useToast } from '../components/ToastProvider';
 import type { HealthResponse } from '../types';
 
 interface Props {
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
+  const { pushToast } = useToast();
   const [bandHealth, setBandHealth] = useState<HealthResponse['band'] | null>(null);
   const [roomId, setRoomId] = useState('data-eng-oncall');
   const [sender, setSender] = useState('alice_de');
@@ -30,14 +32,13 @@ export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
     api.getHealth().then((h) => setBandHealth(h.band)).catch(() => {});
   }, []);
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!message.trim()) return;
+  const lastRecId = [...messages].reverse().find((m) => m.recId)?.recId;
+
+  const sendMessageText = async (outgoing: string) => {
+    if (!outgoing.trim()) return;
     setSending(true);
     setError(null);
-    const outgoing = message.trim();
     setMessages((prev) => [...prev, { role: 'engineer', sender, text: outgoing }]);
-    setMessage('');
 
     try {
       const res = await api.sendBandMessage({ room_id: roomId, sender, message: outgoing });
@@ -55,12 +56,34 @@ export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
           deliveryNote,
         },
       ]);
+      pushToast('success', `Band turn processed (${res.action}).`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Band bridge call failed.');
+      const msg = err instanceof Error ? err.message : 'Band bridge call failed.';
+      setError(msg);
+      pushToast('error', msg);
     } finally {
       setSending(false);
     }
   };
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const outgoing = message.trim();
+    if (!outgoing) return;
+    setMessage('');
+    await sendMessageText(outgoing);
+  };
+
+  const quickPrompts = [
+    'Investigate Customer ETL failure: ColumnNotFoundException: customer_email does not exist.',
+    'Investigate Orders ETL failure: SchemaMismatchError: Expected order_email but received email_address.',
+    ...(lastRecId
+      ? [
+          `${lastRecId} ACCEPT: Followed recommendation and verified pipeline succeeded.`,
+          `${lastRecId} CORRECTION: Upstream API v2 nested contract changed; updated flattener.`,
+        ]
+      : []),
+  ];
 
   return (
     <>
@@ -76,11 +99,28 @@ export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
             <div>
               <strong>Live Band Desktop Room Not Connected:</strong> {bandHealth.error}
               <div className="muted" style={{ fontSize: '0.8rem', marginTop: 4 }}>
-                <span className="mono">band-sdk</span> installed: <strong>{bandHealth.sdk_installed ? 'YES' : 'NO'}</strong>. You can still test the exact Band message → backend → Hindsight → feedback workflow below via the local Band bridge, or run <span className="mono">python backend/run_band_agent.py</span> once <span className="mono">BAND_AGENT_ID</span> and <span className="mono">BAND_API_KEY</span> are configured.
+                <span className="mono">band-sdk</span> installed: <strong>{bandHealth.sdk_installed ? 'YES' : 'NO'}</strong>. You can test the exact Band message → backend → Hindsight → feedback workflow below via the local Band bridge, or run <span className="mono">python backend/run_band_agent.py</span> once <span className="mono">BAND_AGENT_ID</span> and <span className="mono">BAND_API_KEY</span> are configured.
               </div>
             </div>
           </div>
         )}
+
+        <div style={{ marginBottom: 12 }}>
+          <div className="form-label" style={{ marginBottom: 6 }}>Quick Room Prompts</div>
+          <div className="row">
+            {quickPrompts.map((qp) => (
+              <button
+                key={qp}
+                type="button"
+                className="chip-btn"
+                disabled={sending}
+                onClick={() => setMessage(qp)}
+              >
+                {qp.slice(0, 62)}{qp.length > 62 ? '...' : ''}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <form onSubmit={handleSend} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
@@ -109,10 +149,11 @@ export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
       <div className="card">
         <div className="card-header">
           <h3 className="card-title">Room Transcript</h3>
+          {lastRecId && <span className="badge badge-blue mono">Latest Rec: {lastRecId}</span>}
         </div>
         {messages.length === 0 ? (
           <div className="muted" style={{ fontSize: '0.85rem' }}>
-            Send a message above to start a Band human-agent troubleshooting turn. After the agent replies with a <span className="mono">REC-...</span> ID, reply with <span className="mono">REC-XXXXXXXX CORRECTION: ...</span> to verify feedback retention in Hindsight.
+            Send a message above to start a Band human-agent troubleshooting turn. After the agent replies with a <span className="mono">REC-...</span> ID, click a quick feedback prompt or reply with <span className="mono">REC-XXXXXXXX CORRECTION: ...</span> to verify feedback retention in Hindsight.
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -124,6 +165,9 @@ export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
                   borderRadius: 10,
                   background: m.role === 'agent' ? 'var(--accent-soft)' : 'var(--surface-2)',
                   border: '1px solid var(--border)',
+                  alignSelf: m.role === 'engineer' ? 'flex-end' : 'flex-start',
+                  maxWidth: '90%',
+                  width: '100%',
                 }}
               >
                 <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
@@ -131,7 +175,7 @@ export const BandCollaborationPage: React.FC<Props> = ({ onOpenIncident }) => {
                   <div className="row">
                     {m.deliveryNote && <span className="badge badge-muted">{m.deliveryNote}</span>}
                     {m.incidentId && (
-                      <button className="btn btn-sm" onClick={() => onOpenIncident(m.incidentId!)}>
+                      <button type="button" className="btn btn-sm" onClick={() => onOpenIncident(m.incidentId!)}>
                         Open {m.incidentId}
                       </button>
                     )}

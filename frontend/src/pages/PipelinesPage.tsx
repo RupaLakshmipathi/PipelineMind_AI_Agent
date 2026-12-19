@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { AlertCircle, Play, RefreshCw, Server } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, ArrowRight, Eye, Play, RefreshCw, Server, X } from 'lucide-react';
 import { api } from '../api/client';
+import { LogViewer } from '../components/LogViewer';
 import { StatusBadge } from '../components/StatusBadge';
+import { useToast } from '../components/ToastProvider';
 import type { Scenario, SimulatedPipeline } from '../types';
 
 interface Props {
@@ -9,6 +11,7 @@ interface Props {
 }
 
 export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
+  const { pushToast } = useToast();
   const [pipelines, setPipelines] = useState<SimulatedPipeline[]>([]);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [recentRuns, setRecentRuns] = useState<Array<{
@@ -17,14 +20,17 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
     scenario_id?: string | null;
     status: string;
     error_message?: string | null;
+    log_output: string;
     incident_id?: string | null;
     finished_at: string;
   }>>([]);
   const [loading, setLoading] = useState(true);
   const [triggeringId, setTriggeringId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedRunLog, setSelectedRunLog] = useState<{ runId: string; pipelineId: string; log: string } | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -37,20 +43,30 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (selectedRunLog && !dlg.open) dlg.showModal();
+    if (!selectedRunLog && dlg.open) dlg.close();
+  }, [selectedRunLog]);
 
   const handleTrigger = async (scenarioId: string) => {
     setTriggeringId(scenarioId);
     setError(null);
     try {
       const res = await api.triggerScenario(scenarioId);
+      pushToast('info', `Simulated failure ${res.incident.incident_id} created.`);
       onIncidentCreated(res.incident.incident_id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to trigger scenario.');
+      const msg = err instanceof Error ? err.message : 'Failed to trigger scenario.';
+      setError(msg);
+      pushToast('error', msg);
     } finally {
       setTriggeringId(null);
     }
@@ -75,25 +91,29 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">Reproducible Failure Scenarios <StatusBadge value="SIMULATED" /></h2>
-          <button className="btn btn-sm" onClick={load} disabled={loading}><RefreshCw size={13} /> Refresh</button>
+          <button type="button" className="btn btn-sm" onClick={load} disabled={loading}><RefreshCw size={13} /> Refresh</button>
         </div>
         <div className="grid-2">
           {scenarios.map((sc) => (
-            <div key={sc.scenario_id} className="card" style={{ background: 'var(--surface-2)' }}>
+            <div key={sc.scenario_id} className="card card-interactive" style={{ background: 'var(--surface-2)', cursor: 'default' }}>
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
                 <strong>{sc.name}</strong>
                 <StatusBadge value={sc.expected_category} />
               </div>
               <p className="muted" style={{ fontSize: '0.82rem', margin: '4px 0 10px' }}>{sc.description}</p>
-              <div className="log-box" style={{ maxHeight: 90, marginBottom: 10 }}>{sc.error_message}</div>
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={triggeringId === sc.scenario_id}
-                onClick={() => handleTrigger(sc.scenario_id)}
-              >
-                <Play size={13} />
-                {triggeringId === sc.scenario_id ? 'Triggering...' : 'Simulate Failure & Investigate'}
-              </button>
+              <div className="log-box mono" style={{ maxHeight: 88, marginBottom: 10 }}>{sc.error_message}</div>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <span className="muted" style={{ fontSize: '0.76rem' }}>{sc.available_actions.length} interactive actions</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={triggeringId === sc.scenario_id}
+                  onClick={() => handleTrigger(sc.scenario_id)}
+                >
+                  <Play size={13} />
+                  {triggeringId === sc.scenario_id ? 'Triggering...' : 'Simulate Failure & Investigate'}
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -104,38 +124,43 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
           <h2 className="card-title">Pipeline Monitoring <StatusBadge value="SIMULATED" /></h2>
         </div>
         {loading ? (
-          <div>Loading simulated pipelines...</div>
+          <div className="skeleton" style={{ height: 50 }} />
         ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Pipeline</th>
-                  <th>Type / Env</th>
-                  <th>Source → Target</th>
-                  <th>Status</th>
-                  <th>Runs (OK / Fail)</th>
-                  <th>Active Config State</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pipelines.map((p) => (
-                  <tr key={p.pipeline_id}>
-                    <td>
-                      <strong>{p.pipeline_name}</strong>
-                      <div className="mono muted" style={{ fontSize: '0.74rem' }}>{p.pipeline_id}</div>
-                    </td>
-                    <td>{p.pipeline_type} / {p.environment}</td>
-                    <td className="mono" style={{ fontSize: '0.78rem' }}>{p.source_system} → {p.destination_system}</td>
-                    <td><StatusBadge value={p.status} /></td>
-                    <td>
-                      {p.total_runs} (<span style={{ color: '#6ee7b7' }}>{p.successful_runs}</span> / <span style={{ color: '#fca5a5' }}>{p.failed_runs}</span>)
-                    </td>
-                    <td className="mono" style={{ fontSize: '0.74rem', maxWidth: 280 }}>{JSON.stringify(p.config_state)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="grid-2">
+            {pipelines.map((p) => (
+              <div key={p.pipeline_id} className="card" style={{ background: 'var(--surface-2)' }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                  <div>
+                    <strong>{p.pipeline_name}</strong>
+                    <div className="mono muted" style={{ fontSize: '0.74rem' }}>{p.pipeline_id} • {p.pipeline_type} • {p.environment}</div>
+                  </div>
+                  <StatusBadge value={p.status} />
+                </div>
+
+                <div className="row" style={{ padding: '8px 10px', borderRadius: 8, background: '#0b101b', border: '1px solid var(--border)', marginBottom: 10, fontSize: '0.78rem' }}>
+                  <span className="mono">{p.source_system}</span>
+                  <ArrowRight size={13} color="#60a5fa" />
+                  <span className="badge badge-blue">{p.pipeline_type}</span>
+                  <ArrowRight size={13} color="#60a5fa" />
+                  <span className="mono">{p.destination_system}</span>
+                </div>
+
+                <div className="row" style={{ justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: 8 }}>
+                  <span>Total Runs: <strong>{p.total_runs}</strong></span>
+                  <span style={{ color: '#6ee7b7' }}>Success: {p.successful_runs}</span>
+                  <span style={{ color: '#fca5a5' }}>Failed: {p.failed_runs}</span>
+                </div>
+
+                <details>
+                  <summary style={{ cursor: 'pointer', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    Inspect Active Config State
+                  </summary>
+                  <pre className="log-box mono" style={{ marginTop: 8, maxHeight: 130 }}>
+                    {JSON.stringify(p.config_state, null, 2)}
+                  </pre>
+                </details>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -149,11 +174,11 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
             <table>
               <thead>
                 <tr>
-                  <th>Run ID</th>
-                  <th>Pipeline</th>
-                  <th>Status</th>
-                  <th>Incident</th>
-                  <th>Error</th>
+                  <th scope="col">Run ID</th>
+                  <th scope="col">Pipeline</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Incident</th>
+                  <th scope="col">Error / Logs</th>
                 </tr>
               </thead>
               <tbody>
@@ -164,12 +189,23 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
                     <td><StatusBadge value={r.status} /></td>
                     <td>
                       {r.incident_id ? (
-                        <button className="btn btn-sm" onClick={() => onIncidentCreated(r.incident_id!)}>
+                        <button type="button" className="btn btn-sm" onClick={() => onIncidentCreated(r.incident_id!)}>
                           {r.incident_id}
                         </button>
                       ) : '—'}
                     </td>
-                    <td className="muted" style={{ fontSize: '0.8rem' }}>{r.error_message || 'Completed cleanly'}</td>
+                    <td>
+                      <div className="row" style={{ justifyContent: 'space-between' }}>
+                        <span className="muted" style={{ fontSize: '0.8rem' }}>{r.error_message || 'Completed cleanly'}</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setSelectedRunLog({ runId: r.run_id, pipelineId: r.pipeline_id, log: r.log_output })}
+                        >
+                          <Eye size={12} /> View Log
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -177,6 +213,23 @@ export const PipelinesPage: React.FC<Props> = ({ onIncidentCreated }) => {
           </div>
         </div>
       )}
+
+      <dialog
+        ref={dialogRef}
+        className="app-dialog"
+        aria-labelledby="run-log-dialog-title"
+        onClose={() => setSelectedRunLog(null)}
+      >
+        <div style={{ padding: 16, borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <h1 id="run-log-dialog-title" style={{ margin: 0, fontSize: '0.98rem' }}>
+            Simulated Run Log • {selectedRunLog?.runId} ({selectedRunLog?.pipelineId})
+          </h1>
+          <button type="button" className="btn btn-sm" onClick={() => setSelectedRunLog(null)}><X size={14} /> Close</button>
+        </div>
+        <div style={{ padding: 16 }}>
+          {selectedRunLog && <LogViewer content={selectedRunLog.log} title={selectedRunLog.runId} maxHeight={360} />}
+        </div>
+      </dialog>
     </>
   );
 };
